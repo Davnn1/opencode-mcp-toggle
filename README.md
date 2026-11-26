@@ -24,7 +24,7 @@ While OpenCode's native terminal UI provides `/mcps` to enable/disable servers d
 - ⚡ **1-Click Dynamic Toggling**: Enable or disable any MCP server in real time via OpenCode's internal server API. Disabling a server instantly purges its tool schemas from subsequent prompt requests.
 - 💾 **Auto-Save as Default (`opencode.json`)**:
   - Keep **"Save as default"** checked (default) to persist the toggle state across restarts.
-  - Uncheck it to toggle servers temporarily for the current session only.
+  - Uncheck it to toggle at runtime only — the override lives on this workspace's location inside `opencode serve` (shared by every session in that location, including subagents the agent spawns) and is never written to config. It lasts until the server restarts.
 - 📱 **Mobile & Desktop First**:
   - **Desktop**: Compact, anchored inspector popover directly above the composer.
   - **Mobile**: Native adaptive bottom sheet with gesture support.
@@ -81,9 +81,9 @@ paseo plugin ls
   <img src="images/mcp-manager.png" alt="MCP Servers Manager Popover" width="360" />
 </p>
 
-   - **Flip the switch**: Instantly disconnects or reconnects the MCP server for the running session.
+   - **Flip the switch**: Instantly disconnects or reconnects the MCP server for this workspace's runtime location (shared by every session there, subagents included).
    - **Save as default**: When checked, your choices are automatically saved to your workspace or global `opencode.json(c)`.
-   - If a server is toggled only for the current session without saving, it will be clearly marked with a `session only` badge.
+   - If a runtime toggle differs from the saved config, it is marked with a `runtime only` badge.
 
 ### Mobile Experience
 
@@ -98,7 +98,7 @@ On mobile devices, the manager seamlessly adapts into a native bottom sheet:
 ## How It Works
 
 1. **Daemon Service**: Scans running `opencode serve` processes (Linux `/proc` socket lookup, `pgrep` fallback on other hosts) and talks to whichever instance owns the agent's session:
-   - OpenCode v2: `GET /api/mcp`, `POST /api/experimental/mcp/{name}/connect|disconnect`, Basic auth from the process's `OPENCODE_PASSWORD` (needed because Paseo v2 spawns `opencode serve --port 0` on an ephemeral port).
+   - OpenCode v2: `GET /api/mcp?location[directory]=…`, `POST /api/experimental/mcp/{name}/connect|disconnect?location[directory]=…`, Basic auth from the process's `OPENCODE_PASSWORD` (needed because Paseo v2 spawns `opencode serve --port 0` on an ephemeral port). The nested `location[directory]` param is required — v2 ignores a plain `directory`.
    - OpenCode v1: `GET /mcp`, `POST /mcp/{name}/connect|disconnect`, no auth.
 2. **Persistence**: Parses and applies surgical edits to `opencode.json` / `opencode.jsonc` using `jsonc-parser`, preserving comments and formatting. v1 writes `mcp.<name>.enabled`; v2 writes the inverted `mcp.servers.<name>.disabled` flag.
 3. **Client UI**: Built using React Native and Paseo's `@getpaseo/plugin` design primitives, automatically adjusting between desktop popovers and mobile bottom sheets.

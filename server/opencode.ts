@@ -9,6 +9,8 @@ import type { McpServer } from "../shared/mcp";
 const execFileAsync = promisify(execFile);
 const LIST_TIMEOUT_MS = 2000;
 const PROBE_TIMEOUT_MS = 800;
+/** Connecting a server may need to spawn a process or install a package. */
+const ACTION_TIMEOUT_MS = 60_000;
 /** Instances are re-scanned at most this often; the client polls every 5s. */
 const DISCOVERY_TTL_MS = 2500;
 
@@ -209,11 +211,26 @@ async function discoverInstances(): Promise<Instance[]> {
 // API calls (v1 + v2)
 // ---------------------------------------------------------------------------
 
-function directoryQuery(directory?: string): string {
-  if (!directory) return "";
+function normalizedDirectory(directory?: string): string | null {
+  if (!directory) return null;
   const normalized = directory.replace(/\/+$/, "");
-  if (!normalized) return "";
-  return `?directory=${encodeURIComponent(normalized)}`;
+  return normalized || null;
+}
+
+/** v1 picks the project with a plain `?directory=` query param. */
+function directoryQuery(directory?: string): string {
+  const normalized = normalizedDirectory(directory);
+  return normalized ? `?directory=${encodeURIComponent(normalized)}` : "";
+}
+
+/**
+ * v2 picks the project with a deep-object `?location[directory]=` param.
+ * A plain `?directory=` is silently ignored there, which leaves every runtime
+ * call pointed at the serve process's default location instead of the agent's.
+ */
+function locationQuery(directory?: string): string {
+  const normalized = normalizedDirectory(directory);
+  return normalized ? `?location%5Bdirectory%5D=${encodeURIComponent(normalized)}` : "";
 }
 
 interface ListResult {
@@ -241,7 +258,7 @@ export function normalizeV2Error(status: unknown): string | undefined {
 async function listV2(instance: Instance, directory?: string): Promise<McpServer[] | null> {
   try {
     const body = (await fetchJson(
-      `http://127.0.0.1:${instance.port}/api/mcp${directoryQuery(directory)}`,
+      `http://127.0.0.1:${instance.port}/api/mcp${locationQuery(directory)}`,
       { headers: authHeaders(instance) },
     )) as { data?: unknown };
     if (!body || !Array.isArray(body.data)) return null;
@@ -371,12 +388,21 @@ export async function postToggle(
   const action = enable ? "connect" : "disconnect";
   const path =
     version === "v2"
-      ? `/api/experimental/mcp/${encodeURIComponent(name)}/${action}${directoryQuery(directory)}`
+      ? `/api/experimental/mcp/${encodeURIComponent(name)}/${action}${locationQuery(directory)}`
       : `/mcp/${encodeURIComponent(name)}/${action}${directoryQuery(directory)}`;
-  await fetchJson(`http://127.0.0.1:${instance.port}${path}`, {
-    method: "POST",
-    headers: { ...authHeaders(instance), "content-type": "application/json" },
-    body: "{}",
+  await fetchJson(
+    `http://127.0.0.1:${instance.port}${path}`,
+    {
+      method: "POST",
+      headers: { ...authHeaders(instance), "content-type": "application/json" },
+      body: "{}",
+    },
+    ACTION_TIMEOUT_MS,
+  ).catch((error) => {
+    if ((error as { name?: string })?.name === "AbortError") {
+      throw new Error(`MCP ${action} for "${name}" timed out after ${ACTION_TIMEOUT_MS / 1000}s`);
+    }
+    throw error;
   });
 }
 

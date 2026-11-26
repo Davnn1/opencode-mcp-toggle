@@ -93,7 +93,26 @@ test("listFromInstance: v2 endpoint shape and Basic auth", async () => {
     ]);
     const expected = `Basic ${Buffer.from("opencode:secret").toString("base64")}`;
     assert.equal(fake.requests[0].authorization, expected);
-    assert.match(fake.requests[0].url, /directory=%2Fhome%2Fuser%2Fproject/);
+    assert.match(fake.requests[0].url, /location%5Bdirectory%5D=%2Fhome%2Fuser%2Fproject/);
+    assert.doesNotMatch(fake.requests[0].url, /[?&]directory=/);
+  } finally {
+    await fake.close();
+  }
+});
+
+test("listFromInstance: v2 nested location param is normalized or omitted", async () => {
+  const fake = await fakeServer((req, res) => {
+    if (req.method === "GET" && req.url?.startsWith("/api/mcp")) {
+      return json(res, 200, { location: {}, data: [] });
+    }
+    res.writeHead(404);
+    res.end();
+  });
+  try {
+    await listFromInstance(instance(fake.port), "/home/user/project///");
+    assert.match(fake.requests[0].url, /location%5Bdirectory%5D=%2Fhome%2Fuser%2Fproject$/);
+    await listFromInstance(instance(fake.port));
+    assert.equal(fake.requests[1].url, "/api/mcp");
   } finally {
     await fake.close();
   }
@@ -119,6 +138,7 @@ test("listFromInstance: falls back to the v1 flat map", async () => {
       ["postman", "disabled"],
     ]);
     assert.equal(fake.requests[0].authorization, undefined);
+    assert.match(fake.requests[1].url, /^\/mcp\?directory=%2Fhome%2Fuser%2Fproject$/);
   } finally {
     await fake.close();
   }
@@ -133,7 +153,11 @@ test("postToggle hits the v2 experimental route with the action", async () => {
     const target = instance(fake.port);
     await postToggle(target, "v2", "/home/user/project", "figma", false);
     assert.equal(fake.requests[0].method, "POST");
-    assert.match(fake.requests[0].url, /^\/api\/experimental\/mcp\/figma\/disconnect\?directory=/);
+    assert.match(
+      fake.requests[0].url,
+      /^\/api\/experimental\/mcp\/figma\/disconnect\?location%5Bdirectory%5D=%2Fhome%2Fuser%2Fproject$/,
+    );
+    assert.doesNotMatch(fake.requests[0].url, /[?&]directory=/);
   } finally {
     await fake.close();
   }
@@ -147,6 +171,22 @@ test("postToggle hits the v1 route with the action", async () => {
   try {
     await postToggle(instance(fake.port, null), "v1", undefined, "figma", true);
     assert.equal(fake.requests[0].url, "/mcp/figma/connect");
+  } finally {
+    await fake.close();
+  }
+});
+
+test("postToggle waits past the status timeout for a slow connect", async () => {
+  const fake = await fakeServer((_req, res) => {
+    setTimeout(() => {
+      res.writeHead(204);
+      res.end();
+    }, 2200);
+  });
+  try {
+    const started = Date.now();
+    await postToggle(instance(fake.port), "v2", "/home/user/project", "figma", true);
+    assert.ok(Date.now() - started >= 2000, "connect should not abort at the 2s status timeout");
   } finally {
     await fake.close();
   }
