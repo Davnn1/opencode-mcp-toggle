@@ -11,6 +11,9 @@ import {
   parsePortArg,
   postToggle,
   readConfigEnabledFlags,
+  resolveInstancePassword,
+  servicePasswordFor,
+  serviceStateFile,
   writeConfigEnabled,
   type Instance,
 } from "../server/opencode";
@@ -59,6 +62,42 @@ test("parsePortArg handles ephemeral and explicit ports", () => {
   assert.equal(parsePortArg("opencode serve --hostname 127.0.0.1 --port 0"), 0);
   assert.equal(parsePortArg("opencode serve --port=40045"), 40045);
   assert.equal(parsePortArg("opencode serve"), null);
+});
+
+test("servicePasswordFor matches the shared service by pid or port", () => {
+  const dir = mkdtempSync(join(tmpdir(), "opencode-service-"));
+  const file = join(dir, "service.json");
+  writeFileSync(file, JSON.stringify({ pid: 111, url: "http://127.0.0.1:49374", password: "shared" }));
+  assert.equal(servicePasswordFor(111, 9999, { file }), "shared");
+  assert.equal(servicePasswordFor(222, 49374, { file }), "shared");
+  assert.equal(servicePasswordFor(333, 49375, { file }), null);
+  assert.equal(servicePasswordFor(111, 49374, { file: join(dir, "missing.json") }), null);
+});
+
+test("servicePasswordFor ignores malformed registrations", () => {
+  const dir = mkdtempSync(join(tmpdir(), "opencode-service-"));
+  const file = join(dir, "service.json");
+  writeFileSync(file, "{not json");
+  assert.equal(servicePasswordFor(1, 2, { file }), null);
+  writeFileSync(file, JSON.stringify({ pid: 1, password: "" }));
+  assert.equal(servicePasswordFor(1, 2, { file }), null);
+  writeFileSync(file, JSON.stringify({ pid: 1, url: "not a url", password: "p" }));
+  assert.equal(servicePasswordFor(2, 2, { file }), null);
+});
+
+test("serviceStateFile follows XDG_STATE_HOME with the ~/.local/state fallback", () => {
+  assert.equal(serviceStateFile({ XDG_STATE_HOME: "/tmp/state" }), "/tmp/state/opencode/service.json");
+  assert.match(serviceStateFile({}), /\/\.local\/state\/opencode\/service\.json$/);
+});
+
+test("resolveInstancePassword prefers OPENCODE_PASSWORD and falls back to service.json", () => {
+  const dir = mkdtempSync(join(tmpdir(), "opencode-service-"));
+  const file = join(dir, "service.json");
+  writeFileSync(file, JSON.stringify({ pid: 42, url: "http://127.0.0.1:5000", password: "shared" }));
+  assert.equal(resolveInstancePassword(42, 5000, { OPENCODE_PASSWORD: "ephemeral" }, { file }), "ephemeral");
+  assert.equal(resolveInstancePassword(42, 5000, {}, { file }), "shared");
+  assert.equal(resolveInstancePassword(7, 6000, {}, { file }), null);
+  assert.equal(resolveInstancePassword(7, 6000, {}), null);
 });
 
 test("normalizeV2Status unwraps the v2 status object", () => {

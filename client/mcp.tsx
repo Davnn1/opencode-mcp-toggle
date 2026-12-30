@@ -1,59 +1,82 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { Platform, Pressable, Text, View } from "react-native";
-import { Icon } from "@getpaseo/plugin/client/react-native";
-import type {
-  PluginButtonContentProps,
-  PluginButtonIconProps,
+import {
+  useAgent,
+  useRpc,
+  type PluginComposerPillItemProps,
+  type PluginComposerPillPopoverProps,
+  type PluginIconProps,
 } from "@getpaseo/plugin/client";
-import { useRpc } from "@getpaseo/plugin/client";
+import { ComposerPill, ScrollView } from "@getpaseo/plugin/client/ui";
 import { isServerEnabled, listMcp, setMcp, type McpServer } from "../shared/mcp";
 
 const POLL_MS = 5000;
+const MONO = Platform.select({ ios: "Menlo", android: "monospace", default: "monospace" });
 
-function agentIdOf(props: { context: string; agentId?: string }): string | undefined {
-  return props.context === "agent" ? props.agentId : undefined;
+type Theme = PluginComposerPillPopoverProps["theme"];
+type Colors = Theme["colors"];
+
+function isOpenCodeProvider(provider: string | null | undefined): boolean {
+  return Boolean(provider && provider.toLowerCase().includes("opencode"));
 }
 
-function useServerList(agentId: string | undefined) {
+function useServerList(agentId: string, enabled = true) {
   const rpcList = useRpc(listMcp);
   return useQuery({
-    queryKey: ["opencode-mcp-toggle", "list", agentId ?? ""],
-    queryFn: () => rpcList({ agentId: agentId ?? "" }),
-    enabled: Boolean(agentId),
+    queryKey: ["opencode-mcp-toggle", "list", agentId],
+    queryFn: () => rpcList({ agentId }),
+    enabled: enabled && Boolean(agentId),
     refetchInterval: POLL_MS,
+    retry: false,
   });
 }
 
-function statusColor(
-  status: string,
-  theme: {
-    statusSuccess: string;
-    statusWarning: string;
-    statusDanger: string;
-    foregroundMuted: string;
-  },
-): string {
+const STATUS_LABELS: Record<string, string> = {
+  connecting: "connecting",
+  pending: "pending",
+  starting: "starting",
+  reconnecting: "reconnecting",
+  needs_auth: "needs auth",
+  failed: "failed",
+  error: "error",
+};
+
+function statusLabel(status: string): string | null {
+  if (status === "connected" || status === "disabled" || status === "unknown") return null;
+  return STATUS_LABELS[status] ?? status.replace(/_/g, " ");
+}
+
+function statusColor(status: string, colors: Colors): string {
   switch (status) {
     case "connected":
-      return theme.statusSuccess;
+      return colors.statusSuccess;
     case "connecting":
     case "pending":
     case "starting":
     case "reconnecting":
     case "needs_auth":
-      return theme.statusWarning;
+      return colors.statusWarning;
     case "failed":
     case "error":
-      return theme.statusDanger;
+      return colors.statusDanger;
     default:
-      return theme.foregroundMuted;
+      return colors.foregroundMuted;
   }
+}
+
+function fontSizes(theme: Theme) {
+  return {
+    sm: theme.fontSize?.sm ?? 11,
+    base: theme.fontSize?.base ?? 13,
+    code: theme.fontSize?.code ?? 12,
+  };
 }
 
 function ToggleSwitch({
   value,
   disabled,
+  label,
   onChange,
   activeColor,
   trackOffColor,
@@ -61,6 +84,7 @@ function ToggleSwitch({
 }: {
   value: boolean;
   disabled?: boolean;
+  label: string;
   onChange: (next: boolean) => void;
   activeColor: string;
   trackOffColor: string;
@@ -68,17 +92,19 @@ function ToggleSwitch({
 }) {
   return (
     <Pressable
-      accessibilityRole="button"
-      accessibilityLabel={value ? "Disable MCP server" : "Enable MCP server"}
+      accessibilityRole="switch"
+      accessibilityLabel={label}
+      accessibilityState={{ checked: value, disabled: Boolean(disabled) }}
       disabled={disabled}
+      hitSlop={6}
       onPress={() => onChange(!value)}
       style={{
-        width: 32,
-        height: 18,
-        borderRadius: 9,
+        width: 34,
+        height: 20,
+        borderRadius: 10,
         backgroundColor: value ? activeColor : trackOffColor,
         justifyContent: "center",
-        paddingHorizontal: 2,
+        paddingHorizontal: 3,
         alignItems: value ? "flex-end" : "flex-start",
         opacity: disabled ? 0.4 : 1,
       }}
@@ -103,30 +129,23 @@ function ServerRow({
   onToggled,
 }: {
   server: McpServer;
-  agentId: string | undefined;
+  agentId: string;
   saveToConfig: boolean;
-  theme: {
-    foreground: string;
-    foregroundMuted: string;
-    surface1: string;
-    surface2: string;
-    border: string;
-    accent: string;
-    statusSuccess: string;
-    statusWarning: string;
-    statusDanger: string;
-  };
+  theme: Theme;
   onToggled: () => void;
 }) {
   const rpcSet = useRpc(setMcp);
   const mutation = useMutation({
     mutationFn: (input: { enable: boolean; persist: boolean; runtime: boolean }) =>
-      rpcSet({ agentId: agentId ?? "", name: server.name, ...input }),
+      rpcSet({ agentId, name: server.name, ...input }),
     onSuccess: onToggled,
   });
+  const colors = theme.colors;
+  const font = fontSizes(theme);
   const enabled = isServerEnabled(server);
   const isSessionOverride =
     server.configEnabled !== null && enabled !== server.configEnabled;
+  const label = statusLabel(server.status);
 
   return (
     <View style={{ gap: 2 }}>
@@ -140,27 +159,24 @@ function ServerRow({
           gap: 8,
         }}
       >
-        <View style={{ flexDirection: "row", alignItems: "center", gap: 9, flex: 1 }}>
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 8, flex: 1, minWidth: 0 }}>
           <View
             style={{
               width: 7,
               height: 7,
               borderRadius: 3.5,
-              backgroundColor: statusColor(server.status, theme),
+              backgroundColor: statusColor(server.status, colors),
             }}
           />
           <Text
-            style={{
-              color: enabled ? theme.foreground : theme.foregroundMuted,
-              fontSize: 13,
-              fontWeight: enabled ? "600" : "400",
-              fontFamily: Platform.select({
-                ios: "Menlo",
-                android: "monospace",
-                default: "monospace",
-              }),
-            }}
             numberOfLines={1}
+            style={{
+              flexShrink: 1,
+              color: enabled ? colors.foreground : colors.foregroundMuted,
+              fontSize: font.code,
+              fontWeight: enabled ? "600" : "400",
+              fontFamily: MONO,
+            }}
           >
             {server.name}
           </Text>
@@ -168,26 +184,21 @@ function ServerRow({
           {isSessionOverride ? (
             <View
               style={{
-                backgroundColor: theme.surface2,
+                backgroundColor: colors.surface2,
                 paddingHorizontal: 5,
                 paddingVertical: 1,
                 borderRadius: 4,
               }}
             >
-              <Text style={{ color: theme.foregroundMuted, fontSize: 10 }}>
+              <Text style={{ color: colors.foregroundMuted, fontSize: font.sm }}>
                 runtime only
               </Text>
             </View>
           ) : null}
 
-          {server.status === "connecting" ||
-          server.status === "pending" ||
-          server.status === "starting" ||
-          server.status === "needs_auth" ||
-          server.status === "failed" ||
-          server.status === "error" ? (
-            <Text style={{ color: statusColor(server.status, theme), fontSize: 10 }}>
-              {server.status}
+          {label ? (
+            <Text style={{ color: statusColor(server.status, colors), fontSize: font.sm }}>
+              {label}
             </Text>
           ) : null}
         </View>
@@ -195,25 +206,36 @@ function ServerRow({
         <ToggleSwitch
           value={enabled}
           disabled={mutation.isPending}
+          label={`${enabled ? "Disable" : "Enable"} ${server.name}`}
           onChange={(next) =>
             mutation.mutate({ enable: next, persist: saveToConfig, runtime: true })
           }
-          activeColor={theme.accent}
-          trackOffColor={theme.surface2}
-          knobColor={theme.foreground}
+          activeColor={colors.accent}
+          trackOffColor={colors.surface2}
+          knobColor={colors.foreground}
         />
       </View>
 
       {mutation.isError ? (
         <Text
-          style={{ color: theme.statusDanger, fontSize: 11, paddingHorizontal: 12, paddingBottom: 4 }}
-          numberOfLines={1}
+          style={{
+            color: colors.statusDanger,
+            fontSize: font.sm,
+            paddingHorizontal: 12,
+            paddingBottom: 6,
+          }}
+          numberOfLines={2}
         >
           {mutation.error instanceof Error ? mutation.error.message : "Action failed"}
         </Text>
       ) : server.error ? (
         <Text
-          style={{ color: theme.statusDanger, fontSize: 11, paddingHorizontal: 12, paddingBottom: 4 }}
+          style={{
+            color: colors.statusDanger,
+            fontSize: font.sm,
+            paddingHorizontal: 12,
+            paddingBottom: 6,
+          }}
           numberOfLines={2}
         >
           {server.error}
@@ -223,43 +245,98 @@ function ServerRow({
   );
 }
 
-export function McpToggleContent(props: PluginButtonContentProps) {
-  const { theme, layout } = props;
-  const agentId = agentIdOf(props);
+function InfoCard({
+  title,
+  body,
+  tone,
+  theme,
+}: {
+  title: string;
+  body: string;
+  tone: "muted" | "danger";
+  theme: Theme;
+}) {
+  const colors = theme.colors;
+  const font = fontSizes(theme);
+  return (
+    <View
+      style={{
+        padding: 14,
+        borderRadius: 8,
+        backgroundColor: colors.surface1,
+        borderWidth: 1,
+        borderColor: colors.border,
+        alignItems: "center",
+        gap: 4,
+      }}
+    >
+      <Text
+        style={{
+          color: tone === "danger" ? colors.statusDanger : colors.foreground,
+          fontSize: font.base,
+          fontWeight: "500",
+          textAlign: "center",
+        }}
+      >
+        {title}
+      </Text>
+      <Text
+        style={{
+          color: colors.foregroundMuted,
+          fontSize: font.sm,
+          textAlign: "center",
+        }}
+      >
+        {body}
+      </Text>
+    </View>
+  );
+}
+
+export function McpTogglePopover({
+  theme,
+  layout,
+  agentId,
+}: PluginComposerPillPopoverProps) {
   const [saveToConfig, setSaveToConfig] = useState(true);
   const queryClient = useQueryClient();
   const list = useServerList(agentId);
-  const invalidate = () =>
-    queryClient.invalidateQueries({ queryKey: ["opencode-mcp-toggle", "list"] });
+  const invalidate = () => {
+    void queryClient.invalidateQueries({ queryKey: ["opencode-mcp-toggle", "list"] });
+  };
 
+  const colors = theme.colors;
+  const font = fontSizes(theme);
   const servers = list.data?.servers ?? [];
-  const enabledCount = servers.filter((server) => isServerEnabled(server)).length;
+  const enabledCount = servers.filter(isServerEnabled).length;
+  const port = list.data?.port ?? null;
 
   return (
     <View
       style={{
         width: layout.compact ? undefined : 320,
         alignSelf: layout.compact ? "stretch" : undefined,
+        paddingHorizontal: 14,
+        paddingVertical: 12,
         gap: 10,
       }}
     >
-      {/* Header bar */}
       <View
         style={{
           flexDirection: "row",
           justifyContent: "space-between",
           alignItems: "center",
           paddingHorizontal: 2,
+          gap: 8,
         }}
       >
         <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
-          <Text style={{ color: theme.colors.foreground, fontSize: 13, fontWeight: "600" }}>
+          <Text style={{ color: colors.foreground, fontSize: font.base, fontWeight: "600" }}>
             MCP Servers
           </Text>
           <View
             style={{
-              backgroundColor:
-                enabledCount > 0 ? theme.colors.accent + "22" : theme.colors.surface2,
+              backgroundColor: colors.surface2,
               paddingHorizontal: 6,
               paddingVertical: 1,
               borderRadius: 10,
@@ -267,8 +344,8 @@ export function McpToggleContent(props: PluginButtonContentProps) {
           >
             <Text
               style={{
-                color: enabledCount > 0 ? theme.colors.accent : theme.colors.foregroundMuted,
-                fontSize: 11,
+                color: enabledCount > 0 ? colors.accent : colors.foregroundMuted,
+                fontSize: font.sm,
                 fontVariant: ["tabular-nums"],
               }}
             >
@@ -277,18 +354,13 @@ export function McpToggleContent(props: PluginButtonContentProps) {
           </View>
         </View>
 
-        {/* Global Save as default checkbox */}
         <Pressable
-          accessibilityRole="button"
-          accessibilityLabel="Toggle save as default"
+          accessibilityRole="switch"
+          accessibilityLabel="Save as default"
+          accessibilityState={{ checked: saveToConfig }}
+          hitSlop={8}
           onPress={() => setSaveToConfig(!saveToConfig)}
-          style={{
-            flexDirection: "row",
-            alignItems: "center",
-            gap: 5,
-            paddingVertical: 2,
-            paddingHorizontal: 4,
-          }}
+          style={{ flexDirection: "row", alignItems: "center", gap: 5, paddingVertical: 2, paddingHorizontal: 2 }}
         >
           <View
             style={{
@@ -296,131 +368,123 @@ export function McpToggleContent(props: PluginButtonContentProps) {
               height: 14,
               borderRadius: 3,
               borderWidth: 1.5,
-              borderColor: saveToConfig ? theme.colors.accent : theme.colors.foregroundMuted,
-              backgroundColor: saveToConfig ? theme.colors.accent : "transparent",
+              borderColor: saveToConfig ? colors.accent : colors.foregroundMuted,
+              backgroundColor: saveToConfig ? colors.accent : "transparent",
               alignItems: "center",
               justifyContent: "center",
             }}
           >
             {saveToConfig ? (
-              <Icon name="Check" size={10} color={theme.colors.accentForeground} />
+              <Text style={{ color: colors.accentForeground, fontSize: 9, fontWeight: "700", lineHeight: 12 }}>
+                ✓
+              </Text>
             ) : null}
           </View>
-          <Text
-            style={{
-              color: saveToConfig ? theme.colors.foreground : theme.colors.foregroundMuted,
-              fontSize: 11,
-            }}
-          >
+          <Text style={{ color: saveToConfig ? colors.foreground : colors.foregroundMuted, fontSize: font.sm }}>
             Save as default
           </Text>
         </Pressable>
       </View>
 
-      {/* Content list or friendly states */}
       {list.isLoading ? (
         <View style={{ paddingVertical: 16, alignItems: "center" }}>
-          <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
+          <Text style={{ color: colors.foregroundMuted, fontSize: font.sm }}>
             Loading MCP servers…
           </Text>
         </View>
       ) : list.isError ? (
-        <View
-          style={{
-            padding: 12,
-            borderRadius: 8,
-            backgroundColor: theme.colors.surface1,
-            borderWidth: 1,
-            borderColor: theme.colors.border,
-          }}
-        >
-          <Text style={{ color: theme.colors.statusDanger, fontSize: 12 }}>
-            {list.error instanceof Error ? list.error.message : "Failed to load MCP servers"}
-          </Text>
-        </View>
+        <InfoCard
+          title="Failed to load MCP servers"
+          body={list.error instanceof Error ? list.error.message : "Unknown error"}
+          tone="danger"
+          theme={theme}
+        />
       ) : servers.length === 0 ? (
-        <View
-          style={{
-            padding: 16,
-            borderRadius: 8,
-            backgroundColor: theme.colors.surface1,
-            borderWidth: 1,
-            borderColor: theme.colors.border,
-            alignItems: "center",
-            gap: 4,
-          }}
-        >
-          <Text style={{ color: theme.colors.foreground, fontSize: 13, fontWeight: "500" }}>
-            {list.data?.port === null
-              ? "OpenCode server not running"
-              : "No MCP servers configured"}
-          </Text>
-          <Text
-            style={{
-              color: theme.colors.foregroundMuted,
-              fontSize: 12,
-              textAlign: "center",
-            }}
-          >
-            {list.data?.port === null
-              ? "Start or interact with an OpenCode agent to manage MCP tools."
-              : "Add MCP server entries to your opencode.json."}
-          </Text>
-        </View>
+        port === null ? (
+          <InfoCard
+            title="OpenCode server not running"
+            body="Start or interact with an OpenCode agent to manage MCP tools."
+            tone="muted"
+            theme={theme}
+          />
+        ) : (
+          <InfoCard
+            title="No MCP servers configured"
+            body="Add MCP server entries to your opencode.json."
+            tone="muted"
+            theme={theme}
+          />
+        )
       ) : (
         <View
           style={{
             borderRadius: 10,
-            backgroundColor: theme.colors.surface1,
+            backgroundColor: colors.surface1,
             borderWidth: 1,
-            borderColor: theme.colors.border,
+            borderColor: colors.border,
             overflow: "hidden",
           }}
         >
-          {servers.map((server, index) => (
-            <View key={server.name}>
-              {index > 0 ? (
-                <View
-                  style={{
-                    height: 1,
-                    backgroundColor: theme.colors.border,
-                    opacity: 0.5,
-                  }}
+          <ScrollView
+            style={{ maxHeight: 320 }}
+            showsVerticalScrollIndicator={false}
+          >
+            {servers.map((server, index) => (
+              <View key={server.name}>
+                {index > 0 ? (
+                  <View style={{ height: 1, backgroundColor: colors.border, opacity: 0.5 }} />
+                ) : null}
+                <ServerRow
+                  server={server}
+                  agentId={agentId}
+                  saveToConfig={saveToConfig}
+                  theme={theme}
+                  onToggled={invalidate}
                 />
-              ) : null}
-              <ServerRow
-                server={server}
-                agentId={agentId}
-                saveToConfig={saveToConfig}
-                theme={theme.colors}
-                onToggled={invalidate}
-              />
-            </View>
-          ))}
+              </View>
+            ))}
+          </ScrollView>
         </View>
       )}
     </View>
   );
 }
 
-export function McpPillIcon(props: PluginButtonIconProps) {
-  const { theme } = props;
-  const agentId = agentIdOf(props);
-  const list = useServerList(agentId);
-
+export function McpPillItem({ agentId, theme, openPopover }: PluginComposerPillItemProps) {
+  const provider = useAgent(agentId, (agent) => agent.provider);
+  const isOpenCode = isOpenCodeProvider(provider);
+  const list = useServerList(agentId, isOpenCode);
   const servers = list.data?.servers ?? [];
-  const connected = servers.some(
+  const enabledCount = servers.filter(isServerEnabled).length;
+  const live = servers.some(
     (server) => server.status === "connected" || server.status === "connecting",
   );
+  const dotColor = live ? theme.colors.statusSuccess : theme.colors.foregroundMuted;
+
+  const icon = useMemo(() => {
+    function StatusDot({ size }: PluginIconProps) {
+      const dot = Math.max(6, Math.round(size * 0.55));
+      return (
+        <View
+          style={{ width: dot, height: dot, borderRadius: dot / 2, backgroundColor: dotColor }}
+        />
+      );
+    }
+    return StatusDot;
+  }, [dotColor]);
+
+  if (!isOpenCode) return null;
 
   return (
-    <View
-      style={{
-        width: 8,
-        height: 8,
-        borderRadius: 4,
-        backgroundColor: connected ? theme.colors.accent : theme.colors.foregroundMuted,
-      }}
+    <ComposerPill
+      icon={icon}
+      label="MCP"
+      title={
+        servers.length > 0
+          ? `MCP Servers · ${enabledCount}/${servers.length} enabled`
+          : "MCP Servers"
+      }
+      onPress={() => openPopover(McpTogglePopover)}
     />
   );
 }

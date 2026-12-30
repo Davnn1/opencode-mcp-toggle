@@ -1,7 +1,8 @@
 {
   "id": "opencode-mcp-toggle",
   "requirements": {
-    "paseo": ">=0.9.0"
+    "paseo": ">=0.22.4",
+    "app": ">=0.22.4"
   },
   "build": [
     ["npm", "ci", "--ignore-scripts", "--omit=dev"]

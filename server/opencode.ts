@@ -80,6 +80,66 @@ function readEnviron(pid: number): Record<string, string> {
   return env;
 }
 
+/** Registration file written by OpenCode v2's shared `opencode serve --service`. */
+export function serviceStateFile(env: NodeJS.ProcessEnv = process.env): string {
+  const stateHome = env.XDG_STATE_HOME || join(homedir(), ".local", "state");
+  return join(stateHome, "opencode", "service.json");
+}
+
+function urlPort(url: string): number | null {
+  try {
+    const parsed = new URL(url);
+    if (parsed.port) return Number(parsed.port);
+    if (parsed.protocol === "https:") return 443;
+    if (parsed.protocol === "http:") return 80;
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Password of the shared service registered in service.json, matched by pid or
+ * listening port. `opencode serve --service` keeps its Basic-auth password
+ * there instead of exporting OPENCODE_PASSWORD; only Paseo's ephemeral
+ * per-agent `opencode serve --port 0` instances carry that environment variable.
+ */
+export function servicePasswordFor(
+  pid: number,
+  port: number,
+  options: { file?: string; env?: NodeJS.ProcessEnv } = {},
+): string | null {
+  let raw: string;
+  try {
+    raw = readFileSync(options.file ?? serviceStateFile(options.env), "utf8");
+  } catch {
+    return null;
+  }
+  let registration: unknown;
+  try {
+    registration = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  if (!registration || typeof registration !== "object" || Array.isArray(registration)) return null;
+  const record = registration as { pid?: unknown; url?: unknown; password?: unknown };
+  if (typeof record.password !== "string" || !record.password) return null;
+  if (typeof record.pid === "number" && record.pid === pid) return record.password;
+  if (typeof record.url === "string" && urlPort(record.url) === port) return record.password;
+  return null;
+}
+
+/** `OPENCODE_PASSWORD` wins for Paseo-spawned instances; the shared service falls back to service.json. */
+export function resolveInstancePassword(
+  pid: number,
+  port: number,
+  env: Record<string, string>,
+  options: { file?: string } = {},
+): string | null {
+  if (env.OPENCODE_PASSWORD) return env.OPENCODE_PASSWORD;
+  return servicePasswordFor(pid, port, { file: options.file });
+}
+
 function readCwd(pid: number): string | null {
   try {
     return readlinkSync(join("/proc", String(pid), "cwd"));
@@ -157,7 +217,7 @@ function scanProc(): Instance[] {
       instances.push({
         port,
         pid,
-        password: env.OPENCODE_PASSWORD ?? null,
+        password: resolveInstancePassword(pid, port, env),
         agentId: env.PASEO_AGENT_ID ?? null,
         cwd: readCwd(pid),
         ephemeral: portArg === 0,
@@ -170,20 +230,22 @@ function scanProc(): Instance[] {
 
 /** Fallback for non-Linux hosts: pgrep + `--port` on the command line. */
 async function scanPgrep(): Promise<Instance[]> {
-  const ports = new Set<number>();
+  const ports = new Map<number, number | null>();
   try {
     const { stdout } = await execFileAsync("pgrep", ["-af", "opencode serve"], { timeout: 5000 });
     for (const line of stdout.split("\n")) {
       const port = parsePortArg(line);
-      if (port && port > 0) ports.add(port);
+      if (!port || port <= 0) continue;
+      const pid = Number(/^(\d+)\s/.exec(line)?.[1]);
+      ports.set(port, Number.isFinite(pid) ? pid : null);
     }
   } catch {
     // pgrep unavailable or no match
   }
-  return [...ports].map((port) => ({
+  return [...ports.entries()].map(([port, pid]) => ({
     port,
-    pid: null,
-    password: null,
+    pid,
+    password: pid === null ? null : servicePasswordFor(pid, port),
     agentId: null,
     cwd: null,
     ephemeral: false,

@@ -98,10 +98,10 @@ On mobile devices, the manager seamlessly adapts into a native bottom sheet:
 ## How It Works
 
 1. **Daemon Service**: Scans running `opencode serve` processes (Linux `/proc` socket lookup, `pgrep` fallback on other hosts) and talks to whichever instance owns the agent's session:
-   - OpenCode v2: `GET /api/mcp?location[directory]=…`, `POST /api/experimental/mcp/{name}/connect|disconnect?location[directory]=…`, Basic auth from the process's `OPENCODE_PASSWORD` (needed because Paseo v2 spawns `opencode serve --port 0` on an ephemeral port). The nested `location[directory]` param is required — v2 ignores a plain `directory`.
+   - OpenCode v2: `GET /api/mcp?location[directory]=…`, `POST /api/experimental/mcp/{name}/connect|disconnect?location[directory]=…`, Basic auth from the process's `OPENCODE_PASSWORD` (Paseo's ephemeral `opencode serve --port 0` instances) or from `$XDG_STATE_HOME/opencode/service.json` (the shared `opencode serve --service` daemon, which keeps its password there instead of in its environment). The nested `location[directory]` param is required — v2 ignores a plain `directory`.
    - OpenCode v1: `GET /mcp`, `POST /mcp/{name}/connect|disconnect`, no auth.
 2. **Persistence**: Parses and applies surgical edits to `opencode.json` / `opencode.jsonc` using `jsonc-parser`, preserving comments and formatting. v1 writes `mcp.<name>.enabled`; v2 writes the inverted `mcp.servers.<name>.disabled` flag.
-3. **Client UI**: Built using React Native and Paseo's `@getpaseo/plugin` design primitives, automatically adjusting between desktop popovers and mobile bottom sheets.
+3. **Client UI**: Built with React Native and Paseo's `@getpaseo/plugin` primitives (`ComposerPill`, `ScrollView`, `theme.colors`/`theme.fontSize`), automatically adjusting between desktop popovers and mobile bottom sheets. Requires Paseo 0.22.4 or newer.
 
 ---
 

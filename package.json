@@ -1,6 +1,6 @@
 {
   "name": "opencode-mcp-toggle",
-  "version": "1.0.6",
+  "version": "1.1.0",
   "description": "Manage and toggle OpenCode MCP servers on the fly directly from Paseo to save context tokens.",
   "files": [
     "client",
@@ -32,7 +32,7 @@
     "test": "tsx --test \"tests/*.test.ts\""
   },
   "devDependencies": {
-    "@getpaseo/plugin": "0.11.1",
+    "@getpaseo/plugin": "^0.22.4",
     "@tanstack/react-query": "^5.90.11",
     "@types/node": "^20.19.43",
     "@types/react": "~19.2.0",
