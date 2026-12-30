@@ -331,9 +331,11 @@ export function McpTogglePopover({
         }}
       >
         <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
-          <Text style={{ color: colors.foreground, fontSize: font.base, fontWeight: "600" }}>
-            MCP Servers
-          </Text>
+          {!layout.compact ? (
+            <Text style={{ color: colors.foreground, fontSize: font.base, fontWeight: "600" }}>
+              MCP Servers
+            </Text>
+          ) : null}
           <View
             style={{
               backgroundColor: colors.surface2,
